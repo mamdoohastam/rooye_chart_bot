@@ -1019,7 +1019,7 @@ def extract_analysis_symbols(caption):
             continue
 
         if re.fullmatch(
-            r"[A-Z0-9]{2,15}",
+            r"[A-Z0-9]{1,15}",
             symbol
         ):
             symbols.add(symbol)
@@ -1658,7 +1658,7 @@ def extract_analysis_request(text):
     upper = remaining.upper()
 
     if re.fullmatch(
-        r"[A-Z0-9]{2,15}",
+        r"[A-Z0-9]{1,15}",
         upper
     ):
         return upper
@@ -2215,7 +2215,7 @@ def looks_like_coin(text):
 
     return bool(
         re.fullmatch(
-            r"[A-Za-z0-9]{2,15}",
+            r"[A-Za-z0-9]{1,15}",
             text
         )
         or re.fullmatch(
@@ -2286,7 +2286,7 @@ def parse_price_request(text):
     )
 
     if not re.fullmatch(
-        r"[A-Z0-9]{2,15}",
+        r"[A-Z0-9]{1,15}",
         asset
     ):
         return None, exchange_id
@@ -3459,7 +3459,7 @@ def webhook():
             if part:
                 normalized = normalize_text(part)
                 symbol = ALIASES.get(normalized, normalized.upper())
-                if re.fullmatch(r"[A-Z0-9]{2,15}", symbol):
+                if re.fullmatch(r"[A-Z0-9]{1,15}", symbol):
                     symbols.append(symbol)
         symbols = list(dict.fromkeys(symbols))
         if not symbols:
