@@ -234,13 +234,6 @@ DISPLAY_NAMES = {
 # دیتابیس PostgreSQL / Supabase
 # =========================================================
 
-
-
-# =========================================================
-# دیتابیس PostgreSQL / Supabase
-# =========================================================
-
-
 def get_db_connection():
     database_url = os.environ.get("DATABASE_URL")
 
@@ -304,47 +297,6 @@ def log_price_click(
     except Exception as e:
         # خطای ثبت لاگ نباید عملکرد اصلی ربات را متوقف کند.
         print("PRICE CLICK LOG ERROR:", e)
-
-
-def record_bot_activity(user, chat, action_type):
-    """ثبت آخرین فعالیت کاربران در گفت‌وگوی خصوصی و گروه."""
-    try:
-        user = user or {}
-        chat = chat or {}
-        user_id = user.get("id")
-        if not user_id or user.get("is_bot"):
-            return
-        chat_type = chat.get("type", "unknown")
-        private_count = 1 if chat_type == "private" else 0
-        group_count = 1 if chat_type in {"group", "supergroup"} else 0
-        with get_db_connection() as connection:
-            connection.execute(
-                """
-                INSERT INTO bot_users (
-                    user_id, username, first_name, last_name,
-                    first_seen, last_seen, total_interactions,
-                    private_interactions, group_interactions,
-                    last_chat_id, last_chat_type, last_action
-                )
-                VALUES (%s, %s, %s, %s, NOW(), NOW(), 1, %s, %s, %s, %s, %s)
-                ON CONFLICT (user_id) DO UPDATE SET
-                    username = COALESCE(EXCLUDED.username, bot_users.username),
-                    first_name = COALESCE(EXCLUDED.first_name, bot_users.first_name),
-                    last_name = COALESCE(EXCLUDED.last_name, bot_users.last_name),
-                    last_seen = NOW(),
-                    total_interactions = bot_users.total_interactions + 1,
-                    private_interactions = bot_users.private_interactions + EXCLUDED.private_interactions,
-                    group_interactions = bot_users.group_interactions + EXCLUDED.group_interactions,
-                    last_chat_id = EXCLUDED.last_chat_id,
-                    last_chat_type = EXCLUDED.last_chat_type,
-                    last_action = EXCLUDED.last_action
-                """,
-                (int(user_id), user.get("username"), user.get("first_name"),
-                 user.get("last_name"), private_count, group_count,
-                 chat.get("id"), chat_type, action_type),
-            )
-    except Exception as e:
-        print("BOT USER ACTIVITY LOG ERROR:", e)
 
 
 def init_database():
@@ -465,27 +417,17 @@ def init_database():
 
         connection.execute(
             """
-            CREATE TABLE IF NOT EXISTS bot_users (
-                user_id BIGINT PRIMARY KEY,
-                username TEXT,
-                first_name TEXT,
-                last_name TEXT,
-                first_seen TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-                last_seen TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-                total_interactions BIGINT NOT NULL DEFAULT 0,
-                private_interactions BIGINT NOT NULL DEFAULT 0,
-                group_interactions BIGINT NOT NULL DEFAULT 0,
-                last_chat_id BIGINT,
-                last_chat_type TEXT,
-                last_action TEXT
+            CREATE TABLE IF NOT EXISTS pending_analysis_deletions (
+                id BIGSERIAL PRIMARY KEY,
+                admin_user_id BIGINT NOT NULL,
+                analysis_id BIGINT NOT NULL,
+                symbol TEXT NOT NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             )
             """
         )
         connection.execute(
-            "CREATE INDEX IF NOT EXISTS idx_bot_users_last_seen ON bot_users (last_seen DESC)"
-        )
-        connection.execute(
-            "CREATE INDEX IF NOT EXISTS idx_bot_users_total_interactions ON bot_users (total_interactions DESC)"
+            "CREATE INDEX IF NOT EXISTS idx_pending_analysis_deletions_created ON pending_analysis_deletions (created_at DESC)"
         )
         connection.commit()
 
@@ -766,65 +708,6 @@ def copy_analysis_message(
 
         if not response.ok:
             LAST_COPY_ERROR = response.text[:1000]
-            print("COPY FAILED; trying stored photo_file_id fallback:", LAST_COPY_ERROR)
-
-            # پیام منبع ممکن است از گروه حذف شده باشد؛ در این حالت از file_id
-            # ذخیره‌شده در جدول analyses استفاده می‌کنیم و عکس را مستقیم می‌فرستیم.
-            try:
-                with get_db_connection() as connection:
-                    photo_row = connection.execute(
-                        """
-                        SELECT photo_file_id
-                        FROM analyses
-                        WHERE chat_id = %s
-                          AND message_id = %s
-                          AND photo_file_id IS NOT NULL
-                          AND photo_file_id <> ''
-                        ORDER BY id DESC
-                        LIMIT 1
-                        """,
-                        (source_chat_id, source_message_id),
-                    ).fetchone()
-
-                if photo_row and photo_row[0]:
-                    photo_payload = {
-                        "chat_id": target_chat_id,
-                        "photo": photo_row[0],
-                    }
-                    if target_message_thread_id is not None:
-                        photo_payload["message_thread_id"] = target_message_thread_id
-                    if reply_to_message_id is not None:
-                        photo_payload["reply_parameters"] = {
-                            "message_id": reply_to_message_id
-                        }
-
-                    photo_response = requests.post(
-                        f"https://api.telegram.org/bot{BOT_TOKEN}/sendPhoto",
-                        json=photo_payload,
-                        timeout=15,
-                    )
-                    print(
-                        "SEND STORED PHOTO:",
-                        photo_response.status_code,
-                        photo_response.text[:700],
-                    )
-                    if photo_response.ok:
-                        photo_result = photo_response.json().get("result", {}) or {}
-                        photo_message_id = photo_result.get("message_id")
-                        if photo_message_id is not None:
-                            LAST_COPY_ERROR = ""
-                            metadata = {
-                                "message_id": photo_message_id,
-                                "message_thread_id": photo_result.get("message_thread_id"),
-                            }
-                            return metadata if return_metadata else photo_message_id
-                    LAST_COPY_ERROR += " | sendPhoto fallback: " + photo_response.text[:700]
-                else:
-                    LAST_COPY_ERROR += " | No stored photo_file_id found for this analysis."
-            except Exception as fallback_error:
-                LAST_COPY_ERROR += " | photo fallback error: " + str(fallback_error)
-                print("STORED PHOTO FALLBACK ERROR:", fallback_error)
-
             return None
 
         result = response.json().get("result", {}) or {}
@@ -1019,7 +902,7 @@ def extract_analysis_symbols(caption):
             continue
 
         if re.fullmatch(
-            r"[A-Z0-9]{1,15}",
+            r"[A-Z0-9]{2,15}",
             symbol
         ):
             symbols.add(symbol)
@@ -1658,7 +1541,7 @@ def extract_analysis_request(text):
     upper = remaining.upper()
 
     if re.fullmatch(
-        r"[A-Z0-9]{1,15}",
+        r"[A-Z0-9]{2,15}",
         upper
     ):
         return upper
@@ -2215,7 +2098,7 @@ def looks_like_coin(text):
 
     return bool(
         re.fullmatch(
-            r"[A-Za-z0-9]{1,15}",
+            r"[A-Za-z0-9]{2,15}",
             text
         )
         or re.fullmatch(
@@ -2286,7 +2169,7 @@ def parse_price_request(text):
     )
 
     if not re.fullmatch(
-        r"[A-Z0-9]{1,15}",
+        r"[A-Z0-9]{2,15}",
         asset
     ):
         return None, exchange_id
@@ -2828,14 +2711,76 @@ def webhook():
             ""
         )
 
-        callback_message_for_activity = callback.get("message", {}) or {}
-        record_bot_activity(
-            callback.get("from"),
-            callback_message_for_activity.get("chat", {}) or {},
-            "callback",
-        )
+        # حذف آخرین تحلیل: تأیید دو مرحله‌ای و محدود به همان مدیر درخواست‌کننده
+        if callback_data.startswith(("delete_last_confirm:", "delete_last_cancel:")):
+            callback_user_id = (callback.get("from") or {}).get("id")
+            callback_message = callback.get("message", {}) or {}
+            callback_chat_id = (callback_message.get("chat") or {}).get("id")
+            try:
+                pending_id = int(callback_data.rsplit(":", 1)[1])
+            except (TypeError, ValueError):
+                answer_callback(callback_id, "درخواست نامعتبر است.")
+                return "ok"
 
-        # نسخه رایگان: هیچ بررسی اشتراک یا پرداختی روی callbackها انجام نمی‌شود.
+            if callback_chat_id is None or callback_chat_id != callback_user_id or not is_admin_user(callback_user_id):
+                answer_callback(callback_id, "این عملیات فقط برای مدیر و در گفت‌وگوی خصوصی مجاز است.")
+                return "ok"
+
+            if callback_data.startswith("delete_last_cancel:"):
+                with get_db_connection() as connection:
+                    connection.execute(
+                        "DELETE FROM pending_analysis_deletions WHERE id = %s AND admin_user_id = %s",
+                        (pending_id, callback_user_id),
+                    )
+                    connection.commit()
+                answer_callback(callback_id, "عملیات حذف لغو شد.")
+                requests.post(
+                    f"https://api.telegram.org/bot{BOT_TOKEN}/editMessageText",
+                    json={"chat_id": callback_chat_id, "message_id": callback_message.get("message_id"),
+                          "text": "🚫 حذف تحلیل لغو شد."}, timeout=10,
+                )
+                return "ok"
+
+            try:
+                with get_db_connection() as connection:
+                    pending = connection.execute(
+                        """SELECT analysis_id, symbol FROM pending_analysis_deletions
+                           WHERE id = %s AND admin_user_id = %s
+                             AND created_at >= NOW() - INTERVAL '5 minutes'
+                           FOR UPDATE""",
+                        (pending_id, callback_user_id),
+                    ).fetchone()
+                    if not pending:
+                        connection.execute(
+                            "DELETE FROM pending_analysis_deletions WHERE id = %s", (pending_id,)
+                        )
+                        connection.commit()
+                        answer_callback(callback_id, "درخواست منقضی شده؛ دوباره دستور را اجرا کن.")
+                        return "ok"
+                    analysis_id, symbol = pending
+                    deleted = connection.execute(
+                        "DELETE FROM analyses WHERE id = %s AND UPPER(TRIM(symbol)) = %s RETURNING id",
+                        (analysis_id, symbol),
+                    ).fetchone()
+                    connection.execute(
+                        "DELETE FROM pending_analysis_deletions WHERE id = %s", (pending_id,)
+                    )
+                    connection.commit()
+                if deleted:
+                    answer_callback(callback_id, "آخرین تحلیل حذف شد.")
+                    result_text = f"✅ آخرین تحلیل {symbol} از بانک اطلاعاتی حذف شد.\nفقط همان رکورد حذف شد؛ تحلیل‌های قدیمی‌تر باقی هستند."
+                else:
+                    answer_callback(callback_id, "رکورد دیگر وجود ندارد.")
+                    result_text = "ℹ️ این رکورد قبلاً حذف شده یا تغییر کرده است."
+                requests.post(
+                    f"https://api.telegram.org/bot{BOT_TOKEN}/editMessageText",
+                    json={"chat_id": callback_chat_id, "message_id": callback_message.get("message_id"),
+                          "text": result_text}, timeout=10,
+                )
+            except Exception as e:
+                print("DELETE LAST ANALYSIS ERROR:", e, flush=True)
+                answer_callback(callback_id, "خطا در حذف؛ دیتابیس بررسی شود.")
+            return "ok"
 
         # =====================================================
         # V26: ناوبری تحلیل قبلی/جدیدتر در همان پیام
@@ -3425,14 +3370,6 @@ def webhook():
         "message_thread_id"
     )
 
-    record_bot_activity(
-        message.get("from"),
-        message.get("chat", {}) or {},
-        "message",
-    )
-
-    # نسخه رایگان: پیام‌های کاربران بدون بررسی اشتراک به امکانات ربات می‌رسند.
-
 
 # =====================================================
 # دستورهای دیتابیس
@@ -3443,128 +3380,57 @@ def webhook():
         ""
     ).strip()
 
-
-    # دستورات مدیریتی واچ‌لیست و گزارش کاربران
-    command_name = text_for_command.split(maxsplit=1)[0].split("@", 1)[0].lower() if text_for_command else ""
-
-    if chat_type == "private" and command_name == "/remove":
-        if not is_admin_user(chat_id):
-            send_message(chat_id, "⛔ این دستور فقط برای مدیر ربات فعال است.")
-            return "ok"
-        raw = text_for_command.split(maxsplit=1)[1] if len(text_for_command.split(maxsplit=1)) > 1 else ""
-        raw = re.sub(r"\bfrom\s+watchlist\b|\bwatchlist\b", "", raw, flags=re.IGNORECASE).strip(" ,؛")
-        symbols = []
-        for part in re.split(r"[,،;؛\s]+", raw):
-            part = part.strip()
-            if part:
-                normalized = normalize_text(part)
-                symbol = ALIASES.get(normalized, normalized.upper())
-                if re.fullmatch(r"[A-Z0-9]{1,15}", symbol):
-                    symbols.append(symbol)
-        symbols = list(dict.fromkeys(symbols))
-        if not symbols:
-            send_message(chat_id, "❌ نماد مشخص نیست.\nمثال: /remove RIVER from watchlist")
-            return "ok"
-        try:
-            removed, missing = [], []
-            with get_db_connection() as connection:
-                for symbol in symbols:
-                    rows = connection.execute(
-                        """UPDATE analyses SET watchlist = FALSE
-                           WHERE UPPER(TRIM(symbol)) = %s AND watchlist = TRUE
-                           RETURNING id""",
-                        (symbol,),
-                    ).fetchall()
-                    (removed if rows else missing).append((symbol, len(rows)))
-                connection.commit()
-            reply = "⭐ نتیجه به‌روزرسانی واچ‌لیست:\n"
-            for symbol, count in removed:
-                reply += f"✅ {symbol}: حذف شد ({count} رکورد)\n"
-            for symbol, _ in missing:
-                reply += f"ℹ️ {symbol}: در واچ‌لیست نبود\n"
-            reply += "\n📚 تاریخچه تحلیل‌ها حفظ شده است."
-            send_message(chat_id, reply)
-        except Exception as e:
-            print("WATCHLIST REMOVE ERROR:", e)
-            send_message(chat_id, "❌ خطا در به‌روزرسانی واچ‌لیست.")
-        return "ok"
-
-    if chat_type == "private" and command_name in {"/users", "/topusers", "/stats", "/active", "/user"}:
+    # /delete_last SYMBOL: ابتدا فقط پیش‌نمایش و درخواست تأیید ایجاد می‌کند.
+    if chat_type == "private" and text_for_command.split(maxsplit=1)[0].split("@", 1)[0].lower() == "/delete_last":
         if not is_admin_user(chat_id):
             send_message(chat_id, "⛔ این دستور فقط برای مدیر ربات فعال است.")
             return "ok"
         parts = text_for_command.split()
+        if len(parts) != 2:
+            send_message(chat_id, "فرمت دستور:\n/delete_last BTC")
+            return "ok"
+        symbol = parts[1].strip().upper()
+        if not re.fullmatch(r"[A-Z0-9]{1,15}", symbol):
+            send_message(chat_id, "❌ نماد ارز معتبر نیست. مثال: /delete_last BTC")
+            return "ok"
         try:
             with get_db_connection() as connection:
-                if command_name == "/stats":
-                    r = connection.execute(
-                        """SELECT COUNT(*),
-                           COUNT(*) FILTER (WHERE last_seen >= NOW() - INTERVAL '1 day'),
-                           COUNT(*) FILTER (WHERE last_seen >= NOW() - INTERVAL '7 days'),
-                           COUNT(*) FILTER (WHERE last_seen >= NOW() - INTERVAL '30 days'),
-                           COALESCE(SUM(total_interactions), 0) FROM bot_users"""
-                    ).fetchone()
-                    send_message(chat_id, f"📊 آمار کاربران\n\n👥 کل: {r[0]}\nفعال ۲۴ ساعت: {r[1]}\nفعال ۷ روز: {r[2]}\nفعال ۳۰ روز: {r[3]}\nمجموع تعامل‌ها: {r[4]}")
+                latest = connection.execute(
+                    """SELECT id, message_date, chat_id, message_id
+                       FROM analyses WHERE UPPER(TRIM(symbol)) = %s
+                       ORDER BY message_date DESC, id DESC LIMIT 1""",
+                    (symbol,),
+                ).fetchone()
+                if not latest:
+                    send_message(chat_id, f"🔎 هیچ تحلیلی برای {symbol} پیدا نشد.")
                     return "ok"
-                if command_name == "/active":
-                    days = max(1, min(int(parts[1]), 3650)) if len(parts) > 1 else 7
-                    rows = connection.execute(
-                        """SELECT user_id, username, first_name, last_name, total_interactions,
-                                  last_seen, private_interactions, group_interactions
-                           FROM bot_users WHERE last_seen >= NOW() - (%s * INTERVAL '1 day')
-                           ORDER BY last_seen DESC LIMIT 50""", (days,)
-                    ).fetchall()
-                    title = f"🟢 کاربران فعال در {days} روز اخیر"
-                elif command_name == "/topusers":
-                    rows = connection.execute(
-                        """SELECT user_id, username, first_name, last_name, total_interactions,
-                                  last_seen, private_interactions, group_interactions
-                           FROM bot_users ORDER BY total_interactions DESC, last_seen DESC LIMIT 30"""
-                    ).fetchall()
-                    title = "🏆 کاربران با بیشترین تعامل"
-                elif command_name == "/user":
-                    if len(parts) < 2 or not parts[1].isdigit():
-                        send_message(chat_id, "مثال: /user 123456789")
-                        return "ok"
-                    r = connection.execute(
-                        """SELECT user_id, username, first_name, last_name, total_interactions,
-                                  last_seen, private_interactions, group_interactions, first_seen
-                           FROM bot_users WHERE user_id = %s""", (int(parts[1]),)
-                    ).fetchone()
-                    if not r:
-                        send_message(chat_id, "کاربری با این شناسه ثبت نشده است.")
-                    else:
-                        tz = ZoneInfo("Asia/Tehran")
-                        send_message(chat_id,
-                            f"👤 {format_user_name(r[0], r[1], r[2], r[3])}\n"
-                            f"تعامل کل: {r[4]} | خصوصی: {r[6]} | گروه: {r[7]}\n"
-                            f"اولین فعالیت: {r[8].astimezone(tz):%Y-%m-%d %H:%M}\n"
-                            f"آخرین فعالیت: {r[5].astimezone(tz):%Y-%m-%d %H:%M}")
-                    return "ok"
-                else:
-                    page = max(1, int(parts[1])) if len(parts) > 1 else 1
-                    rows = connection.execute(
-                        """SELECT user_id, username, first_name, last_name, total_interactions,
-                                  last_seen, private_interactions, group_interactions
-                           FROM bot_users ORDER BY last_seen DESC LIMIT 25 OFFSET %s""",
-                        ((page - 1) * 25,),
-                    ).fetchall()
-                    title = f"👥 فهرست کاربران | صفحه {page}"
-            if not rows:
-                send_message(chat_id, "هنوز کاربری ثبت نشده است.")
-                return "ok"
-            tz = ZoneInfo("Asia/Tehran")
-            reply = title + "\n\n"
-            for i, r in enumerate(rows, 1):
-                reply += (f"{i}. {format_user_name(r[0], r[1], r[2], r[3])}\n"
-                          f"   تعامل: {r[4]} | خصوصی: {r[6]} | گروه: {r[7]}\n"
-                          f"   آخرین فعالیت: {r[5].astimezone(tz):%Y-%m-%d %H:%M}\n")
-            if command_name == "/users":
-                reply += f"\nصفحه بعد: /users {page + 1}"
-            send_message(chat_id, reply)
+                analysis_id, message_date, source_chat_id, source_message_id = latest
+                pending_id = connection.execute(
+                    """INSERT INTO pending_analysis_deletions
+                       (admin_user_id, analysis_id, symbol) VALUES (%s, %s, %s) RETURNING id""",
+                    (chat_id, analysis_id, symbol),
+                ).fetchone()[0]
+                # درخواست‌های قدیمی‌تر همین مدیر برای همین نماد دیگر قابل تأیید نباشند.
+                connection.execute(
+                    "DELETE FROM pending_analysis_deletions WHERE admin_user_id = %s AND symbol = %s AND id <> %s",
+                    (chat_id, symbol, pending_id),
+                )
+                connection.commit()
+            if isinstance(message_date, datetime):
+                date_label = message_date.astimezone(ZoneInfo("Asia/Tehran")).strftime("%Y-%m-%d %H:%M")
+            else:
+                date_label = str(message_date)
+            send_message(
+                chat_id,
+                f"⚠️ تأیید حذف آخرین تحلیل\n\nنماد: {symbol}\nتاریخ: {date_label}\nشناسه رکورد: {analysis_id}\nشناسه پیام منبع: {source_chat_id}:{source_message_id}\n\nفقط همین رکورد حذف خواهد شد. تحلیل‌های قدیمی‌تر باقی می‌مانند.\n\nاین درخواست تا ۵ دقیقه اعتبار دارد.",
+                reply_markup={"inline_keyboard": [[
+                    {"text": "🗑 تأیید حذف", "callback_data": f"delete_last_confirm:{pending_id}"},
+                    {"text": "لغو", "callback_data": f"delete_last_cancel:{pending_id}"},
+                ]]},
+            )
         except Exception as e:
-            print("BOT USER REPORT ERROR:", e)
-            send_message(chat_id, "❌ خطا در گزارش کاربران؛ لاگ Render را بررسی کن.")
+            print("DELETE LAST PREVIEW ERROR:", e, flush=True)
+            send_message(chat_id, "❌ خطا در آماده‌سازی حذف؛ لاگ Render را بررسی کن.")
         return "ok"
 
 
