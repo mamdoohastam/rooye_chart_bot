@@ -902,7 +902,7 @@ def extract_analysis_symbols(caption):
             continue
 
         if re.fullmatch(
-            r"[A-Z0-9]{2,15}",
+            r"[A-Z0-9]{1,15}",
             symbol
         ):
             symbols.add(symbol)
@@ -1541,7 +1541,7 @@ def extract_analysis_request(text):
     upper = remaining.upper()
 
     if re.fullmatch(
-        r"[A-Z0-9]{2,15}",
+        r"[A-Z0-9]{1,15}",
         upper
     ):
         return upper
@@ -2169,7 +2169,7 @@ def parse_price_request(text):
     )
 
     if not re.fullmatch(
-        r"[A-Z0-9]{2,15}",
+        r"[A-Z0-9]{1,15}",
         asset
     ):
         return None, exchange_id
@@ -3375,13 +3375,17 @@ def webhook():
 # دستورهای دیتابیس
 # =====================================================
 
-    text_for_command = message.get(
-        "text",
-        ""
-    ).strip()
+    # پیام‌های غیرمتنی تلگرام (عکس، استیکر، فایل و...) ممکن است اصلاً text نداشته باشند.
+    # متن را ایمن استخراج می‌کنیم تا هیچ‌وقت split روی فهرست خالی اجرا نشود.
+    text_for_command = (message.get("text") or "").strip()
+    command_parts = text_for_command.split(maxsplit=1)
 
     # /delete_last SYMBOL: ابتدا فقط پیش‌نمایش و درخواست تأیید ایجاد می‌کند.
-    if chat_type == "private" and text_for_command.split(maxsplit=1)[0].split("@", 1)[0].lower() == "/delete_last":
+    if (
+        chat_type == "private"
+        and command_parts
+        and command_parts[0].split("@", 1)[0].lower() == "/delete_last"
+    ):
         if not is_admin_user(chat_id):
             send_message(chat_id, "⛔ این دستور فقط برای مدیر ربات فعال است.")
             return "ok"
